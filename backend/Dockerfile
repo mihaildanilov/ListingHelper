@@ -1,32 +1,51 @@
-FROM node:20-alpine AS build
+FROM node:20-alpine AS builder
 
-WORKDIR /app
+ENV NODE_ENV=build
+ENV DATABASE_URL=postgresql://dummy:dummy@localhost:5432/dummy
 
-COPY package*.json ./
-RUN npm ci
+USER node
+WORKDIR /home/node
 
-COPY . .
+COPY --chown=node:node package*.json ./
+RUN npm ci --include=dev
 
-# Generate Prisma client before building
-RUN npx prisma generate
+COPY --chown=node:node . .
 
-RUN npm run build
+RUN npx prisma generate && \
+    npm run build && \
+    npm prune --omit=dev
 
-# Production stage
+# ---
+
 FROM node:20-alpine AS production
 
-WORKDIR /app
+ARG NODE_ENV=production
+ARG PORT
+ARG DATABASE_URL
+ARG TELEGRAM_BOT_TOKEN
+ARG TELEGRAM_ADMIN_CHAT_IDS
+ARG RSS_FEED_URL
+ARG CORS_ORIGINS
+ARG LOG_LEVEL
 
-COPY --from=build /app/dist ./dist
-COPY --from=build /app/node_modules ./node_modules
-COPY --from=build /app/package*.json ./
-COPY --from=build /app/prisma ./prisma
+ENV NODE_ENV=$NODE_ENV \
+    PORT=$PORT \
+    DATABASE_URL=$DATABASE_URL \
+    TELEGRAM_BOT_TOKEN=$TELEGRAM_BOT_TOKEN \
+    TELEGRAM_ADMIN_CHAT_IDS=$TELEGRAM_ADMIN_CHAT_IDS \
+    RSS_FEED_URL=$RSS_FEED_URL \
+    CORS_ORIGINS=$CORS_ORIGINS \
+    LOG_LEVEL=$LOG_LEVEL
 
-# Generate Prisma client again in the production stage
-RUN npx prisma generate
+USER node
+WORKDIR /home/node
 
-# Expose the application port
+COPY --from=builder --chown=node:node /home/node/package*.json ./
+COPY --from=builder --chown=node:node /home/node/node_modules/ ./node_modules/
+COPY --from=builder --chown=node:node /home/node/dist/ ./dist/
+COPY --from=builder --chown=node:node /home/node/prisma/ ./prisma/
+COPY --from=builder --chown=node:node /home/node/prisma.config.ts ./prisma.config.ts
+
 EXPOSE 3000
 
-# Start the application
-CMD ["npm", "run", "start:prod"] 
+CMD ["npm", "run", "start:prod"]

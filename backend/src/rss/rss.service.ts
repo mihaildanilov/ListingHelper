@@ -191,56 +191,90 @@ export class RssService {
       let district: string | undefined;
       let price: string | undefined;
 
-      const actualPriceRegex = /Cena:\s*<b>([^<]+)<\/b>/;
-      const actualPriceMatch = description.match(actualPriceRegex);
-      if (actualPriceMatch && actualPriceMatch[1]) {
-        price = actualPriceMatch[1].trim();
+      const htmlToText = (html: string): string => {
+        return html
+          .replace(/<br\s*\/?>/gi, '\n')
+          .replace(/<\/?[^>]+>/g, '')
+          .replace(/&nbsp;/gi, ' ')
+          .split('\n')
+          .map((line) => line.replace(/\s+/g, ' ').trim())
+          .filter(Boolean)
+          .join('\n');
+      };
 
-        const numericPriceMatch = price.match(/(\d[\d\s,]*)/);
-        if (numericPriceMatch && numericPriceMatch[1]) {
-          const rawPrice = numericPriceMatch[1].replace(/[\s,]+/g, '');
-          priceValue = parseInt(rawPrice, 10);
+      const extractField = (regex: RegExp): string | undefined => {
+        const match = description.match(regex);
+        if (!match || !match[1]) {
+          return undefined;
+        }
+        const value = htmlToText(match[1]);
+        return value || undefined;
+      };
+
+      const parseFlexibleNumber = (value: string): number | undefined => {
+        const normalized = value.replace(/[^\d.,-]/g, '');
+        if (!normalized) return undefined;
+
+        const thousandsByComma = /^\d{1,3}(,\d{3})+$/.test(normalized);
+        const thousandsByDot = /^\d{1,3}(\.\d{3})+$/.test(normalized);
+
+        let numeric = normalized;
+        if (thousandsByComma) {
+          numeric = normalized.replace(/,/g, '');
+        } else if (thousandsByDot) {
+          numeric = normalized.replace(/\./g, '');
+        } else {
+          numeric = normalized.replace(/,/g, '.');
+        }
+
+        const parsed = parseFloat(numeric);
+        return isNaN(parsed) ? undefined : parsed;
+      };
+
+      const parseIntegerFromText = (value: string): number | undefined => {
+        const digits = value.replace(/\D+/g, '');
+        if (!digits) {
+          return undefined;
+        }
+        const parsed = parseInt(digits, 10);
+        return isNaN(parsed) ? undefined : parsed;
+      };
+
+      price = extractField(/Cena:\s*([\s\S]*?)<br\s*\/?>/i) || '';
+      priceValue = price ? parseIntegerFromText(price) : undefined;
+
+      const pricePerM2Raw = extractField(
+        /<br\s*\/?>\s*:\s*([\s\S]*?)<br\s*\/?>\s*Cena:/i,
+      );
+      if (pricePerM2Raw) {
+        const parsedPricePerM2 = parseFlexibleNumber(pricePerM2Raw);
+        if (parsedPricePerM2 !== undefined) {
+          pricePerM2 = Math.round(parsedPricePerM2);
         }
       }
 
-      const pricePerM2Regex = /:\s*<b>([^<]+)<\/b>/;
-      const pricePerM2Match = description.match(pricePerM2Regex);
-      if (pricePerM2Match && pricePerM2Match[1]) {
-        const rawPricePerM2 = pricePerM2Match[1].replace(/[\s,€]+/g, '');
-        pricePerM2 = parseFloat(rawPricePerM2);
+      const districtRaw = extractField(/Pagasts:\s*([\s\S]*?)<br\s*\/?>/i);
+      if (districtRaw) {
+        district = districtRaw.split('\n')[0]?.trim();
       }
 
-      const districtRegex = /Pagasts:\s*<b>([^<]+)<\/b>/;
-      const districtMatch = description.match(districtRegex);
-      if (districtMatch && districtMatch[1]) {
-        district = districtMatch[1].trim();
-
-        const newlineIndex = district.indexOf('\n');
-        if (newlineIndex > -1) {
-          district = district.substring(0, newlineIndex).trim();
+      const roomsRaw = extractField(/Ist\.\s*:\s*([\s\S]*?)<br\s*\/?>/i);
+      if (roomsRaw && !/citi/i.test(roomsRaw)) {
+        const parsedRooms = parseFlexibleNumber(roomsRaw);
+        if (parsedRooms !== undefined) {
+          rooms = parsedRooms;
         }
       }
 
-      const roomsRegex = /Ist\.:\s*<b>([^<]+)<\/b>/;
-      const roomsMatch = description.match(roomsRegex);
-      if (roomsMatch && roomsMatch[1]) {
-        const roomsValue = roomsMatch[1].trim();
-        if (roomsValue !== 'Citi') {
-          rooms = parseFloat(roomsValue);
+      const areaRaw = extractField(/m(?:²|2)\s*:\s*([\s\S]*?)<br\s*\/?>/i);
+      if (areaRaw) {
+        const parsedArea = parseFlexibleNumber(areaRaw);
+        if (parsedArea !== undefined) {
+          area = Math.round(parsedArea);
         }
       }
 
-      const areaRegex = /m2:\s*<b>([^<]+)<\/b>/;
-      const areaMatch = description.match(areaRegex);
-      if (areaMatch && areaMatch[1]) {
-        area = parseFloat(areaMatch[1].trim());
-      }
-
-      const floorRegex = /Stāvs:\s*<b>([^<]+)<\/b>/;
-      const floorMatch = description.match(floorRegex);
-      if (floorMatch && floorMatch[1]) {
-        floor = floorMatch[1].trim();
-      }
+      floor = extractField(/Stāvs:\s*([\s\S]*?)<br\s*\/?>/i);
 
       return {
         id,

@@ -28,6 +28,24 @@ export class UserService {
   }
 
   async createSubscription(chatId: string, dto: Partial<SubscriptionDto>) {
+    const existingSubscription = await this.prisma.subscription.findFirst({
+      where: {
+        userChatId: chatId,
+        category: dto.category || 'flats',
+        district: dto.district ?? null,
+        priceMax: dto.priceMax ?? null,
+        priceMin: dto.priceMin ?? null,
+        roomsMin: dto.roomsMin ?? null,
+        roomsMax: dto.roomsMax ?? null,
+        areaMin: dto.areaMin ?? null,
+        areaMax: dto.areaMax ?? null,
+      },
+    });
+
+    if (existingSubscription) {
+      return existingSubscription;
+    }
+
     return this.prisma.subscription.create({
       data: {
         userChatId: chatId,

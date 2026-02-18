@@ -2,8 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from './prisma.service';
 import * as fs from 'fs';
 import * as path from 'path';
-import { FailedListing, Prisma } from '@prisma/client';
-
+import { FailedListing, Prisma } from '../generated/prisma/client';
 @Injectable()
 export class FailedListingService {
   private readonly logger = new Logger(FailedListingService.name);
@@ -28,6 +27,11 @@ export class FailedListingService {
     failureType: 'PARSING_ERROR' | 'INVALID_DATA' | 'NOTIFICATION_ERROR';
     additionalInfo?: Record<string, unknown>;
   }): Promise<void> {
+    const logEntry = JSON.stringify({
+      timestamp: new Date().toISOString(),
+      ...data,
+    });
+
     try {
       const createData: Prisma.FailedListingCreateInput = {
         listingId: data.listingId,
@@ -40,19 +44,25 @@ export class FailedListingService {
         additionalInfo: data.additionalInfo as any,
       };
 
-      await this.prisma.failedListing.create({
-        data: createData,
+      await this.prisma.failedListing.upsert({
+        where: { link: data.link },
+        create: createData,
+        update: {
+          listingId: data.listingId,
+          title: data.title,
+          error: data.error,
+          rawData: data.rawData,
+          failureType: data.failureType,
+          // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
+          additionalInfo: data.additionalInfo as any,
+          resolved: false,
+          resolvedAt: null,
+        },
       });
 
       this.logger.error(
         `Failed listing: ${data.failureType} - ${data.link} - ${data.error}`,
       );
-
-      const logEntry = JSON.stringify({
-        timestamp: new Date().toISOString(),
-        ...data,
-      });
-      fs.appendFileSync(this.logFilePath, logEntry + '\n');
     } catch (error: unknown) {
       const errorMessage =
         error instanceof Error ? error.message : String(error);
@@ -61,6 +71,8 @@ export class FailedListingService {
         `Error logging failed listing: ${errorMessage}`,
         errorStack,
       );
+    } finally {
+      fs.appendFileSync(this.logFilePath, logEntry + '\n');
     }
   }
 

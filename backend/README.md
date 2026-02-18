@@ -32,10 +32,15 @@ DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@localhost:5432/$
 
 # Telegram Bot Token
 TELEGRAM_BOT_TOKEN=your_telegram_bot_token
+# Optional: admin chat IDs allowed for /failedlistings
+TELEGRAM_ADMIN_CHAT_IDS=123456789
 
 # Optional
 PORT=3000
 RSS_FEED_URL=https://www.ss.lv/rss/lv/real-estate/flats/riga/
+CORS_ORIGINS=https://yourdomain.com,https://www.yourdomain.com
+LOG_LEVEL=info
+SLACK_WEBHOOK=
 ```
 
 ## Installation

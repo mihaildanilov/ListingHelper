@@ -1,4 +1,10 @@
-import { Controller, Get, Injectable, Logger } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { PrismaService } from '../config/prisma.service';
 
 @Injectable()
@@ -34,11 +40,11 @@ export class HealthController {
     } catch (error) {
       this.logger.error('Health check failed', error);
 
-      return {
+      throw new ServiceUnavailableException({
         status: 'error',
         timestamp: new Date().toISOString(),
         error: error instanceof Error ? error.message : 'Unknown error',
-      };
+      });
     }
   }
 }

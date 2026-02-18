@@ -32,9 +32,9 @@ fi
 
 # Build and start the containers
 echo "🏗️ Building and starting containers..."
-docker-compose down
-docker-compose build
-docker-compose up -d
+docker compose down
+docker compose build
+docker compose up -d
 
 # Wait for database to be ready
 echo "⏳ Waiting for database to be ready..."
@@ -42,11 +42,11 @@ sleep 10
 
 # Run database migrations
 echo "🔄 Running database migrations..."
-docker-compose exec app npx prisma migrate deploy
+docker compose exec app npx prisma migrate deploy
 
 # Generate Prisma client
 echo "🔧 Generating Prisma client..."
-docker-compose exec app npx prisma generate
+docker compose exec app npx prisma generate
 
 # Check if application is healthy
 echo "🔍 Checking application health..."

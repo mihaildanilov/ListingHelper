@@ -27,6 +27,21 @@ export function validateEnv(): boolean {
     return false;
   }
 
+  const adminChatIds = process.env.TELEGRAM_ADMIN_CHAT_IDS;
+  if (adminChatIds) {
+    const invalidAdminId = adminChatIds
+      .split(',')
+      .map((id) => id.trim())
+      .find((id) => !/^-?\d+$/.test(id));
+
+    if (invalidAdminId) {
+      logger.error(
+        `TELEGRAM_ADMIN_CHAT_IDS contains invalid chat id: ${invalidAdminId}`,
+      );
+      return false;
+    }
+  }
+
   logger.log('Environment validation passed');
   return true;
 }

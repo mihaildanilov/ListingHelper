@@ -3,15 +3,17 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../config/prisma.service';
 import { RssService } from '../rss/rss.service';
 import { TelegramService } from '../telegram/telegram.service';
-import { Listing, Subscription } from '@prisma/client';
+
 import { ListingWithOptionalData } from '../types/listing.types';
 import { RssItem } from '../types/rss.types';
-import { Prisma } from '@prisma/client';
+
 import { FailedListingService } from '../config/failed-listing.service';
+import { Listing, Prisma, Subscription } from '../generated/prisma/client';
 
 @Injectable()
 export class PollingService {
   private readonly logger = new Logger(PollingService.name);
+  private isPolling = false;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -28,39 +30,56 @@ export class PollingService {
    */
   @Cron(CronExpression.EVERY_5_MINUTES)
   async pollAndNotify(): Promise<void> {
-    this.logger.log('Polling RSS feed...');
-
-    const items = await this.rssService.fetchRssItems();
-
-    if (items.length === 0) {
-      this.logger.warn('No items found in RSS feed');
+    if (this.isPolling) {
+      this.logger.warn('Previous polling cycle is still running, skipping');
       return;
     }
 
-    this.logger.log(`Fetched ${items.length} RSS items`);
+    this.isPolling = true;
+    this.logger.log('Polling RSS feed...');
 
-    const storedCount = await this.rssService.storeListings(items);
-    this.logger.log(`Stored ${storedCount} listings`);
+    try {
+      const items = await this.rssService.fetchRssItems();
 
-    const recentListings = await this.prisma.listing.findMany({
-      where: {
-        createdAt: {
-          gte: new Date(Date.now() - 10 * 60 * 1000),
+      if (items.length === 0) {
+        this.logger.warn('No items found in RSS feed');
+        return;
+      }
+
+      this.logger.log(`Fetched ${items.length} RSS items`);
+
+      const storedCount = await this.rssService.storeListings(items);
+      this.logger.log(`Stored ${storedCount} listings`);
+
+      const recentListings = await this.prisma.listing.findMany({
+        where: {
+          createdAt: {
+            gte: new Date(Date.now() - 10 * 60 * 1000),
+          },
         },
-      },
-    });
+      });
 
-    this.logger.log(
-      `Found ${recentListings.length} recent listings to process`,
-    );
+      this.logger.log(
+        `Found ${recentListings.length} recent listings to process`,
+      );
 
-    await this.matchAndNotify(recentListings);
+      await this.matchAndNotify(recentListings);
+    } finally {
+      this.isPolling = false;
+    }
   }
 
   /**
    * For each listing, find matching subscriptions and notify users
    */
   private async matchAndNotify(listings: Listing[]): Promise<void> {
+    const subscriptions = await this.prisma.subscription.findMany();
+
+    if (subscriptions.length === 0) {
+      this.logger.debug('No subscriptions found');
+      return;
+    }
+
     for (const listing of listings) {
       if (!listing.priceValue || listing.priceValue <= 0) {
         this.logger.debug(
@@ -81,39 +100,26 @@ export class PollingService {
         continue;
       }
 
-      const subscriptions = await this.prisma.subscription.findMany();
-
       for (const subscription of subscriptions) {
         if (!this.matchesSubscription(listing, subscription)) {
           continue;
         }
 
-        const alreadySent = await this.prisma.sentListing.findUnique({
-          where: {
-            userChatId_listingId: {
-              userChatId: subscription.userChatId,
-              listingId: listing.id,
-            },
-          },
-        });
-
-        if (alreadySent) {
-          continue;
-        }
-
         try {
+          const wasClaimed = await this.claimListingDelivery(
+            subscription.userChatId,
+            listing.id,
+          );
+
+          if (!wasClaimed) {
+            continue;
+          }
+
           const messageText = this.buildListingMessage(listing);
           await this.telegramService.bot.api.sendMessage(
             subscription.userChatId,
             messageText,
           );
-
-          await this.prisma.sentListing.create({
-            data: {
-              userChatId: subscription.userChatId,
-              listingId: listing.id,
-            },
-          });
 
           this.logger.log(
             `Sent listing ${listing.id} to user ${subscription.userChatId}`,
@@ -136,8 +142,58 @@ export class PollingService {
               subscriptionId: subscription.id,
             },
           });
+
+          await this.releaseListingDelivery(
+            subscription.userChatId,
+            listing.id,
+          );
         }
       }
+    }
+  }
+
+  private async claimListingDelivery(
+    userChatId: string,
+    listingId: string,
+  ): Promise<boolean> {
+    try {
+      await this.prisma.sentListing.create({
+        data: {
+          userChatId,
+          listingId,
+        },
+      });
+      return true;
+    } catch (error: unknown) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        return false;
+      }
+      throw error;
+    }
+  }
+
+  private async releaseListingDelivery(
+    userChatId: string,
+    listingId: string,
+  ): Promise<void> {
+    try {
+      await this.prisma.sentListing.delete({
+        where: {
+          userChatId_listingId: {
+            userChatId,
+            listingId,
+          },
+        },
+      });
+    } catch (error: unknown) {
+      this.logger.warn(
+        `Failed to release delivery lock for listing ${listingId} and user ${userChatId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
     }
   }
 
@@ -152,7 +208,11 @@ export class PollingService {
       return false;
     }
 
-    if (subscription.district && listing.district !== subscription.district) {
+    if (
+      subscription.district &&
+      this.normalizeDistrict(listing.district) !==
+        this.normalizeDistrict(subscription.district)
+    ) {
       return false;
     }
 
@@ -201,6 +261,56 @@ export class PollingService {
       return false;
     }
     return true;
+  }
+
+  private normalizeRawText(value?: string | null): string {
+    return (value || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+  }
+
+  private normalizeDistrict(value?: string | null): string {
+    const normalized = this.normalizeRawText(value);
+    if (!normalized) {
+      return '';
+    }
+
+    if (normalized === 'center') {
+      return 'centrs';
+    }
+
+    const matchedDistrict = this.rssService.AVAILABLE_DISTRICTS.find(
+      (district) =>
+        this.normalizeRawText(district.value) === normalized ||
+        this.normalizeRawText(district.label) === normalized,
+    );
+
+    if (matchedDistrict) {
+      return this.normalizeRawText(matchedDistrict.label);
+    }
+
+    return normalized;
+  }
+
+  private resolveDistrictSlug(value?: string): string | undefined {
+    const normalized = this.normalizeRawText(value);
+    if (!normalized) {
+      return undefined;
+    }
+
+    if (normalized === 'center') {
+      return 'centre';
+    }
+
+    const matchedDistrict = this.rssService.AVAILABLE_DISTRICTS.find(
+      (district) =>
+        this.normalizeRawText(district.value) === normalized ||
+        this.normalizeRawText(district.label) === normalized,
+    );
+
+    return matchedDistrict?.value;
   }
 
   /**
@@ -260,9 +370,11 @@ Price: ${price}${pricePerM2}`;
     this.logger.log('Checking RSS feed for new listings...');
 
     let rssItems: RssItem[] = [];
-    if (filters.district) {
+    const districtSlug = this.resolveDistrictSlug(filters.district);
+
+    if (districtSlug) {
       rssItems = await this.rssService.fetchRssItemsByDistrict(
-        filters.district,
+        districtSlug,
         filters.priceMin,
         filters.priceMax,
         filters.roomsMin,
@@ -284,9 +396,6 @@ Price: ${price}${pricePerM2}`;
     if (filters.category) {
       where.category = filters.category;
     }
-    if (filters.district) {
-      where.district = filters.district;
-    }
     if (filters.priceMin || filters.priceMax) {
       where.priceValue = {
         ...where.priceValue,
@@ -307,13 +416,24 @@ Price: ${price}${pricePerM2}`;
       };
     }
 
-    const listing = await this.prisma.listing.findFirst({
+    const listings = await this.prisma.listing.findMany({
       where,
       orderBy: {
         createdAt: 'desc',
       },
+      take: filters.district ? 200 : 1,
     });
 
-    return listing;
+    if (!filters.district) {
+      return listings[0] || null;
+    }
+
+    const normalizedDistrict = this.normalizeDistrict(filters.district);
+    return (
+      listings.find(
+        (candidate) =>
+          this.normalizeDistrict(candidate.district) === normalizedDistrict,
+      ) || null
+    );
   }
 }

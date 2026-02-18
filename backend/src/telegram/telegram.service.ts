@@ -26,6 +26,12 @@ interface FilterSetupState {
 export class TelegramService implements OnModuleInit {
   private readonly logger = new Logger(TelegramService.name);
   public readonly bot: Bot<Context>;
+  private readonly adminChatIds = new Set(
+    (process.env.TELEGRAM_ADMIN_CHAT_IDS || '')
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean),
+  );
   private userFilterSetup: Map<string, FilterSetupState> = new Map();
   private districtSearch: Map<
     string,
@@ -698,6 +704,18 @@ export class TelegramService implements OnModuleInit {
    */
   private async handleFailedListings(ctx: Context) {
     const chatId = String(ctx.chat?.id);
+
+    if (this.adminChatIds.size === 0) {
+      await ctx.reply(
+        'Failed listings command is not configured. Set TELEGRAM_ADMIN_CHAT_IDS to enable admin access.',
+      );
+      return;
+    }
+
+    if (!this.adminChatIds.has(chatId)) {
+      await ctx.reply('You do not have permission to use this command.');
+      return;
+    }
 
     const user = await this.prisma.user.findUnique({
       where: { chatId },

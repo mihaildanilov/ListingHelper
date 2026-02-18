@@ -1,4 +1,4 @@
-import { Listing, Subscription } from '@prisma/client';
+import { Listing, Subscription } from '../generated/prisma/client';
 
 export interface ListingWithOptionalData {
   id: string;

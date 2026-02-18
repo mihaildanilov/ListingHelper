@@ -1,19 +1,19 @@
-version: '3.8'
-
 services:
   app:
     build:
       context: ./backend
       dockerfile: Dockerfile
       args:
-        - NODE_ENV=production
+        - NODE_ENV=${NODE_ENV:-production}
+        - PORT=${PORT:-3000}
+        - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}?schema=public
+        - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+        - TELEGRAM_ADMIN_CHAT_IDS=${TELEGRAM_ADMIN_CHAT_IDS:-}
+        - RSS_FEED_URL=${RSS_FEED_URL}
+        - CORS_ORIGINS=${CORS_ORIGINS:-}
+        - LOG_LEVEL=${LOG_LEVEL:-info}
     ports:
       - '3000:3000'
-    environment:
-      - NODE_ENV=production
-      - PORT=3000
-      - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}?schema=public
-      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
     depends_on:
       db:
         condition: service_healthy

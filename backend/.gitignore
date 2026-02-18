@@ -59,8 +59,7 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 # Production specific
 /backups
 *.dump
-*.sql
-*.sql.gz
+
 /logs
 .env.prod
 secrets.json
@@ -70,3 +69,10 @@ secrets.json
 *.key
 *.crt
 *.cert
+src/generated
+generated
+src/generated
+prisma.config.js
+prisma.config.js.map
+prisma.config.d.ts
+src/generated
