@@ -97,7 +97,11 @@ export class RssService {
     roomsMin?: number,
     roomsMax?: number,
   ): Promise<RssItem[]> {
-    let url = `${this.RSS_BASE_URL}${district}/rss/`;
+    const normalizedDistrict = district.trim().toLowerCase();
+    let url =
+      normalizedDistrict === 'all'
+        ? `${this.RSS_BASE_URL}rss/`
+        : `${this.RSS_BASE_URL}${normalizedDistrict}/rss/`;
 
     const params = new URLSearchParams();
     if (priceMin) params.append('topt[8][min]', priceMin.toString());
@@ -169,6 +173,7 @@ export class RssService {
     try {
       const linkArray = item.link || [''];
       const link = linkArray[0] || '';
+      const districtFromLink = this.extractDistrictFromLink(link);
 
       const idMatch = link.match(/\/(\w+)\.html$/);
       const id = idMatch ? idMatch[1] : link;
@@ -188,7 +193,7 @@ export class RssService {
       let rooms: number | undefined;
       let area: number | undefined;
       let floor: string | undefined;
-      let district: string | undefined;
+      let district: string | undefined = districtFromLink;
       let price: string | undefined;
 
       const htmlToText = (html: string): string => {
@@ -254,7 +259,7 @@ export class RssService {
       }
 
       const districtRaw = extractField(/Pagasts:\s*([\s\S]*?)<br\s*\/?>/i);
-      if (districtRaw) {
+      if (districtRaw && !district) {
         district = districtRaw.split('\n')[0]?.trim();
       }
 
@@ -320,6 +325,29 @@ export class RssService {
     }
   }
 
+  private extractDistrictFromLink(link: string): string | undefined {
+    const match = link.match(/\/real-estate\/flats\/riga\/([^/]+)\//i);
+    const slug = match?.[1] ? decodeURIComponent(match[1]).toLowerCase() : '';
+
+    if (!slug) {
+      return undefined;
+    }
+
+    const knownDistrict = this.AVAILABLE_DISTRICTS.find(
+      (district) => district.value === slug,
+    );
+
+    if (knownDistrict) {
+      return knownDistrict.label;
+    }
+
+    if (slug === 'center') {
+      return 'Centrs';
+    }
+
+    return slug.replace(/-/g, ' ');
+  }
+
   /**
    * Store a parsed listing in the database
    */
@@ -334,23 +362,27 @@ export class RssService {
       }
 
       try {
+        const listingData = {
+          title: parsed.title,
+          price: parsed.price,
+          priceValue: parsed.priceValue,
+          pricePerM2: parsed.pricePerM2,
+          district: parsed.district,
+          rooms: parsed.rooms,
+          area: parsed.area,
+          floor: parsed.floor,
+          category: parsed.category,
+          link: parsed.link,
+          pubDate: parsed.pubDate,
+        };
+
         await this.prisma.listing.upsert({
           where: { id: parsed.id },
           create: {
             id: parsed.id,
-            title: parsed.title,
-            price: parsed.price,
-            priceValue: parsed.priceValue,
-            pricePerM2: parsed.pricePerM2,
-            district: parsed.district,
-            rooms: parsed.rooms,
-            area: parsed.area,
-            floor: parsed.floor,
-            category: parsed.category,
-            link: parsed.link,
-            pubDate: parsed.pubDate,
+            ...listingData,
           },
-          update: {},
+          update: listingData,
         });
         storedCount++;
       } catch (error: unknown) {

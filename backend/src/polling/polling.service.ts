@@ -14,6 +14,7 @@ import { Listing, Prisma, Subscription } from '../generated/prisma/client';
 export class PollingService {
   private readonly logger = new Logger(PollingService.name);
   private isPolling = false;
+  private hasPendingPoll = false;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -31,42 +32,51 @@ export class PollingService {
   @Cron(CronExpression.EVERY_5_MINUTES)
   async pollAndNotify(): Promise<void> {
     if (this.isPolling) {
-      this.logger.warn('Previous polling cycle is still running, skipping');
+      this.hasPendingPoll = true;
+      this.logger.warn(
+        'Previous polling cycle is still running, scheduling immediate follow-up poll',
+      );
       return;
     }
 
     this.isPolling = true;
-    this.logger.log('Polling RSS feed...');
 
     try {
-      const items = await this.rssService.fetchRssItems();
-
-      if (items.length === 0) {
-        this.logger.warn('No items found in RSS feed');
-        return;
-      }
-
-      this.logger.log(`Fetched ${items.length} RSS items`);
-
-      const storedCount = await this.rssService.storeListings(items);
-      this.logger.log(`Stored ${storedCount} listings`);
-
-      const recentListings = await this.prisma.listing.findMany({
-        where: {
-          createdAt: {
-            gte: new Date(Date.now() - 10 * 60 * 1000),
-          },
-        },
-      });
-
-      this.logger.log(
-        `Found ${recentListings.length} recent listings to process`,
-      );
-
-      await this.matchAndNotify(recentListings);
+      do {
+        this.hasPendingPoll = false;
+        await this.runPollingCycle();
+      } while (this.hasPendingPoll);
     } finally {
       this.isPolling = false;
     }
+  }
+
+  private async runPollingCycle(): Promise<void> {
+    this.logger.log('Polling RSS feed...');
+
+    const items = await this.rssService.fetchRssItems();
+
+    if (items.length === 0) {
+      this.logger.warn('No items found in RSS feed');
+      return;
+    }
+
+    this.logger.log(`Fetched ${items.length} RSS items`);
+
+    const storedCount = await this.rssService.storeListings(items);
+    this.logger.log(`Stored ${storedCount} listings`);
+
+    const recentListings = await this.prisma.listing.findMany({
+      where: {
+        createdAt: {
+          gte: new Date(Date.now() - 10 * 60 * 1000),
+        },
+      },
+    });
+
+    this.logger.log(`Found ${recentListings.length} recent listings to process`);
+
+    await this.matchAndNotify(recentListings);
   }
 
   /**
@@ -352,21 +362,22 @@ Price: ${price}${pricePerM2}`;
   }
 
   /**
-   * Returns the last available listing that matches the given filters
-   * First checks RSS feed for new listings, then checks database
-   * @param filters - Filter criteria for the listing
-   * @returns The most recent matching listing or null if none found
+   * Returns listings that match the given filters.
+   * First checks RSS feed for new listings, then checks database.
    */
-  async getLastAvailableListing(filters: {
-    category?: string;
-    district?: string;
-    priceMin?: number;
-    priceMax?: number;
-    roomsMin?: number;
-    roomsMax?: number;
-    areaMin?: number;
-    areaMax?: number;
-  }): Promise<Listing | null> {
+  async getListingsForFilters(
+    filters: {
+      category?: string;
+      district?: string;
+      priceMin?: number;
+      priceMax?: number;
+      roomsMin?: number;
+      roomsMax?: number;
+      areaMin?: number;
+      areaMax?: number;
+    },
+    limit = 100,
+  ): Promise<Listing[]> {
     this.logger.log('Checking RSS feed for new listings...');
 
     let rssItems: RssItem[] = [];
@@ -416,24 +427,45 @@ Price: ${price}${pricePerM2}`;
       };
     }
 
+    const take = filters.district ? Math.max(limit * 5, 200) : limit;
     const listings = await this.prisma.listing.findMany({
       where,
       orderBy: {
         createdAt: 'desc',
       },
-      take: filters.district ? 200 : 1,
+      take,
     });
 
     if (!filters.district) {
-      return listings[0] || null;
+      return listings.slice(0, limit);
     }
 
     const normalizedDistrict = this.normalizeDistrict(filters.district);
-    return (
-      listings.find(
+    return listings
+      .filter(
         (candidate) =>
           this.normalizeDistrict(candidate.district) === normalizedDistrict,
-      ) || null
-    );
+      )
+      .slice(0, limit);
+  }
+
+  /**
+   * Returns the last available listing that matches the given filters.
+   * First checks RSS feed for new listings, then checks database.
+   * @param filters - Filter criteria for the listing
+   * @returns The most recent matching listing or null if none found
+   */
+  async getLastAvailableListing(filters: {
+    category?: string;
+    district?: string;
+    priceMin?: number;
+    priceMax?: number;
+    roomsMin?: number;
+    roomsMax?: number;
+    areaMin?: number;
+    areaMax?: number;
+  }): Promise<Listing | null> {
+    const listings = await this.getListingsForFilters(filters, 1);
+    return listings[0] || null;
   }
 }

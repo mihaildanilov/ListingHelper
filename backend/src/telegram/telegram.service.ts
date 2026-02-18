@@ -22,8 +22,14 @@ interface FilterSetupState {
   roomsMax?: number;
 }
 
+interface ListingResultsState {
+  listingIds: string[];
+  page: number;
+}
+
 @Injectable()
 export class TelegramService implements OnModuleInit {
+  private static readonly RESULTS_PAGE_SIZE = 1;
   private readonly logger = new Logger(TelegramService.name);
   public readonly bot: Bot<Context>;
   private readonly adminChatIds = new Set(
@@ -45,6 +51,7 @@ export class TelegramService implements OnModuleInit {
       awaitingInput?: string;
     }
   > = new Map();
+  private listingResults: Map<string, ListingResultsState> = new Map();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -86,7 +93,12 @@ export class TelegramService implements OnModuleInit {
     );
 
     this.bot.callbackQuery('search', (ctx) => this.handleSearch(ctx));
-    this.bot.callbackQuery(/page_(\d+)/, (ctx) => this.handleDistrictPage(ctx));
+    this.bot.callbackQuery(/^page_(\d+)$/, (ctx) =>
+      this.handleDistrictPage(ctx),
+    );
+    this.bot.callbackQuery(/^results_page_(\d+)$/, (ctx) =>
+      this.handleResultsPage(ctx),
+    );
 
     this.bot.on('message:text', (ctx) => this.handleTextMessage(ctx));
   }
@@ -117,7 +129,7 @@ export class TelegramService implements OnModuleInit {
         '/myfilters - See your active filters\n' +
         '/removefilter - Delete a filter\n' +
         '/districts - Browse listings by districts with filters\n' +
-        '/latest <filter_id> - Get the newest listing matching your filter\n' +
+        '/latest <filter_id> - Get matching listings (newest first)\n' +
         '/failedlistings - View listings that failed processing (admin only)\n' +
         '/help - Show this help message',
     );
@@ -130,7 +142,7 @@ export class TelegramService implements OnModuleInit {
         '/addfilter - Create a complete filter for flats with district, price range, and room range\n' +
         '/myfilters - Show all your active filters\n' +
         '/removefilter <id> - Delete a filter by ID\n' +
-        '/latest <filter_id> - Get the newest listing matching your filter\n' +
+        '/latest <filter_id> - Get matching listings (newest first)\n' +
         '/districts - Browse listings by districts with interactive filters\n' +
         '/failedlistings - View listings that failed processing (admin only)\n' +
         '/help - Show this help message\n\n' +
@@ -164,10 +176,49 @@ export class TelegramService implements OnModuleInit {
       const text = ctx.message?.text?.trim() || '';
       const filterType = searchState.awaitingInput;
 
-      const value = parseInt(text, 10);
+      const value =
+        filterType === 'roomsMin' || filterType === 'roomsMax'
+          ? parseFloat(text.replace(',', '.'))
+          : parseInt(text, 10);
 
       if (isNaN(value) || value < 0) {
         await ctx.reply('Please enter a valid positive number.');
+        return;
+      }
+
+      if (
+        filterType === 'priceMax' &&
+        searchState.priceMin !== undefined &&
+        value < searchState.priceMin
+      ) {
+        await ctx.reply('Maximum price must be greater than or equal to minimum price.');
+        return;
+      }
+
+      if (
+        filterType === 'priceMin' &&
+        searchState.priceMax !== undefined &&
+        value > searchState.priceMax
+      ) {
+        await ctx.reply('Minimum price must be less than or equal to maximum price.');
+        return;
+      }
+
+      if (
+        filterType === 'roomsMax' &&
+        searchState.roomsMin !== undefined &&
+        value < searchState.roomsMin
+      ) {
+        await ctx.reply('Maximum rooms must be greater than or equal to minimum rooms.');
+        return;
+      }
+
+      if (
+        filterType === 'roomsMin' &&
+        searchState.roomsMax !== undefined &&
+        value > searchState.roomsMax
+      ) {
+        await ctx.reply('Minimum rooms must be less than or equal to maximum rooms.');
         return;
       }
 
@@ -203,8 +254,9 @@ export class TelegramService implements OnModuleInit {
     try {
       switch (state.step) {
         case 1:
-          state.district =
-            text.toLowerCase() === 'any' ? undefined : text.toLowerCase();
+          state.district = ['any', 'all'].includes(text.toLowerCase())
+            ? undefined
+            : text.toLowerCase();
           state.step = 2;
           await ctx.reply(
             '💰 Enter the minimum price in € (e.g. 50000), or 0 for no minimum:',
@@ -213,6 +265,10 @@ export class TelegramService implements OnModuleInit {
         case 2:
           {
             const priceMin = parseInt(text, 10);
+            if (isNaN(priceMin) || priceMin < 0) {
+              await ctx.reply('Please enter a valid number greater than or equal to 0.');
+              break;
+            }
             state.priceMin = priceMin > 0 ? priceMin : undefined;
             state.step = 3;
             await ctx.reply(
@@ -223,6 +279,16 @@ export class TelegramService implements OnModuleInit {
         case 3:
           {
             const priceMax = parseInt(text, 10);
+            if (isNaN(priceMax) || priceMax < 0) {
+              await ctx.reply('Please enter a valid number greater than or equal to 0.');
+              break;
+            }
+            if (priceMax > 0 && state.priceMin && priceMax < state.priceMin) {
+              await ctx.reply(
+                'Maximum price must be greater than or equal to minimum price.',
+              );
+              break;
+            }
             state.priceMax = priceMax > 0 ? priceMax : undefined;
             state.step = 4;
             await ctx.reply(
@@ -232,7 +298,11 @@ export class TelegramService implements OnModuleInit {
           break;
         case 4:
           {
-            const roomsMin = parseFloat(text);
+            const roomsMin = parseFloat(text.replace(',', '.'));
+            if (isNaN(roomsMin) || roomsMin < 0) {
+              await ctx.reply('Please enter a valid number greater than or equal to 0.');
+              break;
+            }
             state.roomsMin = roomsMin > 0 ? roomsMin : undefined;
             state.step = 5;
             await ctx.reply(
@@ -242,7 +312,17 @@ export class TelegramService implements OnModuleInit {
           break;
         case 5:
           {
-            const roomsMax = parseFloat(text);
+            const roomsMax = parseFloat(text.replace(',', '.'));
+            if (isNaN(roomsMax) || roomsMax < 0) {
+              await ctx.reply('Please enter a valid number greater than or equal to 0.');
+              break;
+            }
+            if (roomsMax > 0 && state.roomsMin && roomsMax < state.roomsMin) {
+              await ctx.reply(
+                'Maximum rooms must be greater than or equal to minimum rooms.',
+              );
+              break;
+            }
             state.roomsMax = roomsMax > 0 ? roomsMax : undefined;
 
             const subscription = await this.userService.createSubscription(
@@ -368,10 +448,10 @@ export class TelegramService implements OnModuleInit {
       }
 
       await ctx.reply(
-        '🔍 Searching for the latest listing matching your filter...',
+        '🔍 Searching for listings matching your filter (newest first)...',
       );
 
-      const latestListing = await this.pollingService.getLastAvailableListing({
+      const listings = await this.pollingService.getListingsForFilters({
         category: subscription.category,
         district: subscription.district || undefined,
         priceMin: subscription.priceMin || undefined,
@@ -382,20 +462,22 @@ export class TelegramService implements OnModuleInit {
         areaMax: subscription.areaMax || undefined,
       });
 
-      if (!latestListing) {
+      if (listings.length === 0) {
         await ctx.reply('😔 No listings found matching your filter criteria.');
         return;
       }
 
-      const messageText =
-        this.pollingService.buildListingMessage(latestListing);
-      await ctx.reply(messageText);
+      this.listingResults.set(chatId, {
+        listingIds: listings.map((listing) => listing.id),
+        page: 0,
+      });
+      await this.sendListingsPage(ctx, chatId);
     } catch (error: unknown) {
       const errorMessage =
         error instanceof Error ? error.message : String(error);
-      this.logger.error(`Error while fetching latest listing: ${errorMessage}`);
+      this.logger.error(`Error while fetching latest listings: ${errorMessage}`);
       await ctx.reply(
-        '❌ Something went wrong while fetching the latest listing. Please try again later.',
+        '❌ Something went wrong while fetching listings. Please try again later.',
       );
     }
   }
@@ -408,6 +490,7 @@ export class TelegramService implements OnModuleInit {
     await this.userService.ensureUser(chatId);
 
     this.districtSearch.set(chatId, { page: 0 });
+    this.listingResults.delete(chatId);
 
     await this.sendDistrictSelection(ctx);
   }
@@ -424,9 +507,7 @@ export class TelegramService implements OnModuleInit {
       return;
     }
 
-    const allDistricts = this.rssService.AVAILABLE_DISTRICTS.filter(
-      (d) => d.value !== 'all',
-    );
+    const allDistricts = this.rssService.AVAILABLE_DISTRICTS;
 
     const districtsPerPage = 8;
     const totalPages = Math.ceil(allDistricts.length / districtsPerPage);
@@ -530,6 +611,94 @@ export class TelegramService implements OnModuleInit {
     }
   }
 
+  private async handleResultsPage(ctx: Context) {
+    if (!ctx.callbackQuery?.data) return;
+
+    const chatId = String(ctx.chat?.id);
+    const pageMatch = ctx.callbackQuery.data.match(/^results_page_(\d+)$/);
+
+    if (!pageMatch || !pageMatch[1]) {
+      return;
+    }
+
+    const resultsState = this.listingResults.get(chatId);
+    if (!resultsState) {
+      await ctx.answerCallbackQuery({ text: 'Search results expired' });
+      return;
+    }
+
+    const page = parseInt(pageMatch[1], 10);
+    if (isNaN(page) || page < 0) {
+      await ctx.answerCallbackQuery({ text: 'Invalid page number' });
+      return;
+    }
+
+    resultsState.page = page;
+    this.listingResults.set(chatId, resultsState);
+
+    await ctx.answerCallbackQuery();
+    await this.sendListingsPage(ctx, chatId);
+  }
+
+  private async sendListingsPage(ctx: Context, chatId: string) {
+    const resultsState = this.listingResults.get(chatId);
+    if (!resultsState || resultsState.listingIds.length === 0) {
+      await ctx.reply('No saved results found. Please run search again.');
+      return;
+    }
+
+    const total = resultsState.listingIds.length;
+    const totalPages = Math.ceil(total / TelegramService.RESULTS_PAGE_SIZE);
+    const page = Math.min(Math.max(resultsState.page, 0), totalPages - 1);
+    resultsState.page = page;
+    this.listingResults.set(chatId, resultsState);
+
+    const start = page * TelegramService.RESULTS_PAGE_SIZE;
+    const pageIds = resultsState.listingIds.slice(
+      start,
+      start + TelegramService.RESULTS_PAGE_SIZE,
+    );
+
+    const pageListings = await this.prisma.listing.findMany({
+      where: {
+        id: {
+          in: pageIds,
+        },
+      },
+    });
+
+    const listingById = new Map(
+      pageListings.map((listing) => [listing.id, listing] as const),
+    );
+    const selectedListing = pageIds
+      .map((id) => listingById.get(id))
+      .find((listing) => Boolean(listing)) as (typeof pageListings)[number] | undefined;
+
+    if (!selectedListing) {
+      await ctx.reply('Selected result is no longer available.');
+      return;
+    }
+
+    const keyboard = new InlineKeyboard();
+    if (page > 0) {
+      keyboard.text('⬅️ Previous', `results_page_${page - 1}`);
+    }
+    if (page < totalPages - 1) {
+      keyboard.text('Next ➡️', `results_page_${page + 1}`);
+    }
+
+    const resultText =
+      `${this.pollingService.buildListingMessage(selectedListing)}\n\n` +
+      `Result ${start + 1} of ${total}`;
+
+    if (ctx.callbackQuery) {
+      await ctx.editMessageText(resultText, { reply_markup: keyboard });
+      return;
+    }
+
+    await ctx.reply(resultText, { reply_markup: keyboard });
+  }
+
   /**
    * Handle price min filter
    */
@@ -629,13 +798,15 @@ export class TelegramService implements OnModuleInit {
       );
 
       if (items.length === 0) {
-        await ctx.reply('No listings found matching your criteria.');
-        return;
+        await ctx.reply(
+          'No fresh listings found in RSS right now. Checking database...',
+        );
+      } else {
+        await this.rssService.storeListings(items);
       }
 
-      await this.rssService.storeListings(items);
-
       const where: {
+        category: string;
         district?: string;
         priceValue?: {
           gte?: number;
@@ -645,7 +816,7 @@ export class TelegramService implements OnModuleInit {
           gte?: number;
           lte?: number;
         };
-      } = {};
+      } = { category: 'flats' };
 
       if (searchState.selectedDistrict !== 'all') {
         where.district = this.rssService.AVAILABLE_DISTRICTS.find(
@@ -665,29 +836,24 @@ export class TelegramService implements OnModuleInit {
         if (searchState.roomsMax) where.rooms.lte = searchState.roomsMax;
       }
 
-      const latestListing = await this.prisma.listing.findFirst({
+      const listings = await this.prisma.listing.findMany({
         where,
         orderBy: { pubDate: 'desc' },
+        take: 100,
       });
 
-      if (!latestListing) {
+      if (listings.length === 0) {
         await ctx.reply(
           'No listings found in the database matching your criteria.',
         );
         return;
       }
 
-      const messageText =
-        this.pollingService.buildListingMessage(latestListing);
-      await ctx.reply(messageText);
-
-      const totalListings = await this.prisma.listing.count({ where });
-
-      if (totalListings > 1) {
-        await ctx.reply(
-          `There are ${totalListings} total listings matching your criteria. Use /latest to see more.`,
-        );
-      }
+      this.listingResults.set(chatId, {
+        listingIds: listings.map((listing) => listing.id),
+        page: 0,
+      });
+      await this.sendListingsPage(ctx, chatId);
     } catch (error: unknown) {
       const errorMessage =
         error instanceof Error ? error.message : String(error);
